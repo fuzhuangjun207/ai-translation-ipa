@@ -10,6 +10,7 @@ public struct ProbeMetrics: Codable, Equatable {
     public var appAudioBuffers: Int = 0
     public var appAudioBytes: Int = 0
     public var micBuffersDiscarded: Int = 0     // must stay 0 when picker mic is off
+    public var pcmBytesWritten: Int = 0         // PCM bytes appended to App Group ring file
     public var videoFramesDropped: Int = 0
     public var sampleRate: Double = 0
     public var channels: Int = 0
