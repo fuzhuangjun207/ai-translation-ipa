@@ -18,6 +18,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         metrics = ProbeMetrics()
         metrics.source = "replaykit-audioApp"
         metrics.note = "broadcastStarted"
+        pcmFileBytes = 0
         flush(force: true)
     }
 
@@ -48,9 +49,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
             metrics.lastRMSdBFS = level.rmsDBFS
             metrics.peakRMSdBFS = max(metrics.peakRMSdBFS, level.rmsDBFS)
             metrics.lastBufferAt = Date()
-            // NEXT STEP (not in probe): forward PCM to the host app for
-            // streaming ASR via an App Group ring buffer / local socket.
-            // Do not run ASR inside this extension.
+            // Forward raw PCM to the host app via an App Group ring
+            // file (capped, wraps). ASR runs in the host / server,
+            // never inside this memory-limited extension.
+            metrics.pcmBytesWritten += appendPCM(sampleBuffer)
             flush(force: false)
         case .audioMic:
             // Discarded on purpose. A rising counter means the picker
@@ -63,6 +65,35 @@ final class SampleHandler: RPBroadcastSampleHandler {
         @unknown default:
             break
         }
+    }
+
+    private var pcmHandle: FileHandle?
+    private var pcmFileBytes = 0
+    private func appendPCM(_ sampleBuffer: CMSampleBuffer) -> Int {
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return 0 }
+        var length = 0
+        var ptr: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil,
+                                          totalLengthOut: &length,
+                                          dataPointerOut: &ptr) == kCMBlockBufferNoErr,
+              let base = ptr, length > 0 else { return 0 }
+        if pcmHandle == nil {
+            guard let dir = ProbeStore.sharedContainerURL else { return 0 }
+            let url = dir.appendingPathComponent("pcm_ring.raw")
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            pcmHandle = try? FileHandle(forWritingTo: url)
+        }
+        guard let handle = pcmHandle else { return 0 }
+        if pcmFileBytes > 8 * 1024 * 1024 { // wrap ring at 8 MB
+            try? handle.seek(toOffset: 0)
+            pcmFileBytes = 0
+        }
+        let data = Data(bytes: base, count: length)
+        try? handle.write(contentsOf: data)
+        pcmFileBytes += length
+        return length
     }
 
     private func flush(force: Bool) {
